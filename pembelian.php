@@ -67,34 +67,85 @@ if ($_POST) {
                 }
                 break;
                 
-            case 'complete':
-                $pembelian_id = sanitizeInput($_POST['id']);
-                
-                try {
-                    $db->beginTransaction();
-                    
-                    // Update status to completed
-                    $pembelian->updateStatus($pembelian_id, 'completed');
-                    
-                    // Update stock
-                    $detail_stmt = $pembelian->getDetailPembelian($pembelian_id);
-                    while ($row = $detail_stmt->fetch(PDO::FETCH_ASSOC)) {
-                        $barang->updateStok($row['barang_id'], $row['jumlah']);
-                    }
-                    
-                    $db->commit();
-                    $message = 'Pembelian berhasil diselesaikan!';
-                    $message_type = 'success';
-                    
-                } catch (Exception $e) {
-                    $db->rollBack();
-                    $message = 'Error: ' . $e->getMessage();
-                    $message_type = 'error';
-                }
-                break;
-        }
+case 'complete':
+
+    $pembelian_id = filter_var(
+        $_POST['id'] ?? '',
+        FILTER_VALIDATE_INT
+    );
+
+    if (!$pembelian_id || $pembelian_id <= 0) {
+        $message = 'ID pembelian tidak valid!';
+        $message_type = 'error';
+        break;
     }
-}
+
+    try {
+
+        $db->beginTransaction();
+
+        // Periksa status pembelian dan kunci data
+        $check_query = "SELECT status FROM pembelian
+                        WHERE id = :id FOR UPDATE";
+
+        $check_stmt = $db->prepare($check_query);
+        $check_stmt->execute([':id' => $pembelian_id]);
+
+        $data_pembelian = $check_stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$data_pembelian) {
+            throw new Exception('Data pembelian tidak ditemukan!');
+        }
+
+        // Cegah pembelian diproses berulang kali
+        if ($data_pembelian['status'] !== 'pending') {
+            throw new Exception('Pembelian sudah pernah diselesaikan!');
+        }
+
+        // Ambil detail pembelian
+        $detail_stmt = $pembelian->getDetailPembelian($pembelian_id);
+        $details = $detail_stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if (empty($details)) {
+            throw new Exception('Detail pembelian tidak ditemukan!');
+        }
+
+        // Update status pembelian
+        if (!$pembelian->updateStatus($pembelian_id, 'completed')) {
+            throw new Exception('Gagal memperbarui status pembelian!');
+        }
+
+        // Tambahkan stok barang
+        foreach ($details as $row) {
+
+            if (!$barang->updateStok(
+                $row['barang_id'],
+                $row['jumlah']
+            )) {
+                throw new Exception('Gagal memperbarui stok barang!');
+            }
+
+        }
+
+        $db->commit();
+
+        $message = 'Pembelian berhasil diselesaikan!';
+        $message_type = 'success';
+
+    } catch (Exception $e) {
+
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+
+        $message = 'Error: ' . $e->getMessage();
+        $message_type = 'error';
+
+    }
+
+    break;
+
+
 
 // Get all pembelian
 $stmt = $pembelian->readAll();
